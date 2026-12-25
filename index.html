@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>ML Study | Diary</title>
+    <style>        
+        .journal-list { list-style: none; padding: 0; }
+        .journal-list li { 
+            margin-bottom: 15px; 
+            padding: 15px; 
+            border-left: 4px solid #0969da; 
+            background: #f6f8fa; 
+            border-radius: 0 8px 8px 0;
+            transition: transform 0.2s;
+        }
+        .journal-list li:hover { transform: translateX(5px); background: #eef2f6; }
+        .journal-date { font-size: 0.85em; color: #656d76; display: block; margin-bottom: 4px; }
+        .journal-title { font-weight: bold; font-size: 1.1em; text-decoration: none; color: #0969da; }
+        .journal-desc { margin-top: 5px; color: #24292f; line-height: 1.5; }
+    </style>
+</head>
+<body>
+    <h1>ML Study | Diary</h1>
+    <p></p>
+
+    <ul class="journal-list">
+        <!-- Add Ссылка на последнюю запись сверху -->
+        <li>
+            <a href="kb/day_001.html" class="journal-title">Day 1: Environment setup - VS Code; Python</a>
+            <span class="journal-date"></span>            
+        </li>
+        <li>
+            <a href="kb/day_002.html" class="journal-title">Day 2: Simple U-Net model train</a>                      
+        </li>
+
+    </ul>
+</body>
+</html>

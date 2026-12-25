@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Day 2: Обучение классической U-NET модели на датасете спутниковых дорог</title>
+    <style>
+        body { font-family: sans-serif; max-width: 900px; margin: 0 auto; padding: 20px; line-height: 1.6; }
+        img { max-width: 100%; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .comparison { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 20px 0; }
+        code { background: #f4f4f4; padding: 2px 5px; border-radius: 3px; }
+        pre { background: #2d2d2d; color: #fff; padding: 15px; border-radius: 8px; overflow-x: auto; }
+    </style>
+</head>
+<body>
+    <h1>Сегментация дорог на спутниковых снимках</h1>
+    <p>Первый итоговый результат: Val IoU = 0.54 на реальном датасете Massachusetts Roads.</p>
+
+    <h2>Прогресс обучения</h2>
+    <img src="assets/training_history.png" alt="График Loss и IoU">
+    <p><i>Заметен стабильный рост IoU после внедрения аугментаций и разделения данных.</i></p>
+
+    <h2>Визуальные результаты (Epoch 23)</h2>
+    <div class="comparison">
+        <div><h3>Input</h3><img src="assets/unet_results.png"></div>        
+    </div>
+
+    <h2>Что было выполнено</h2>
+
+<h3>Этап 1: Синтетические данные: круги и шум</h3>
+    <p>Модель ничему не училась</p>
+
+<h3>Этап 2: Реальные данные</h3>
+    <p>Скачиваем Massachusetts Roads Dataset отсюда https://www.kaggle.com/datasets/insaff/massachusetts-roads-dataset?resource=download</p>
+    <p>Учитывая архитектуру (GTX970 + i5-9600K) пробовал использовать кеширование, но в итоге убрал так как модель не обучалась.</p>
+    <p>Добавил аугментацию: случайные отражения (горизонтальные/вертикальные) и вариации яркости/контраста (+/-20%)</p>
+<h4>Этап 3: Доработки</h3>
+    <p>Добавил вывод информации в консоли через tqdm</p>
+    <p>Добавил сохранение лучшей модели после каждой эпохи, чтобы иметь возможность дообучать или продолжать обучения в случае вынужденной остановки процесса</p>
+</body>
+</html>
