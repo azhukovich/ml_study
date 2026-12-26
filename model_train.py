@@ -1,5 +1,6 @@
 import os
 import random
+from datetime import datetime
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -8,8 +9,10 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 import torchvision.transforms as transforms
+from models.deeplabv3 import DeepLabV3Plus
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
+from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
 # ==================== 1. Определение архитектуры U-Net ====================
@@ -162,17 +165,16 @@ class RoadsDataset(Dataset):
                 f"Папки не найдены:\n{self.sat_dir}\n{self.map_dir}"
             )
 
-        # Собираем только полные пары .png файлов
-        sat_files = sorted(f.name for f in self.sat_dir.glob("*.png"))
-        map_files = sorted(f.name for f in self.map_dir.glob("*.png"))
-        self.valid_filenames = sorted(set(sat_files) & set(map_files))
+        sat_stems = {f.stem for f in self.sat_dir.glob("*.jpg")}  # Или *.jpg
+        map_stems = {f.stem for f in self.map_dir.glob("*.png")}  # Или *.png
+        self.valid_filenames = sorted(set(sat_stems) & set(map_stems))
 
         if not self.valid_filenames:
             raise ValueError(f"Нет совпадающих пар в {split}!")
 
         print(f"[{split}] Найдено {len(self.valid_filenames)} пар")
 
-        # Базовая предобработка (одинаковая для train и val)
+        # Базовая предобработка (кэшируется)
         self.base_transform = transforms.Compose(
             [
                 transforms.Resize((img_size, img_size)),
@@ -180,7 +182,7 @@ class RoadsDataset(Dataset):
             ]
         )
 
-        # Аугментации ТОЛЬКО для обучения
+        # Аугментации (применяются каждый раз к тензору из кэша)
         self.augment_transform = transforms.Compose(
             [
                 transforms.RandomHorizontalFlip(p=0.5),
@@ -189,23 +191,35 @@ class RoadsDataset(Dataset):
             ]
         )
 
+        # ✅ Инициализация кэша для базовых тензоров
+        self._cache_sat = [None] * len(self.valid_filenames)
+        self._cache_map = [None] * len(self.valid_filenames)
+
     def __len__(self):
         return len(self.valid_filenames)
 
     def __getitem__(self, idx):
-        filename = self.valid_filenames[idx]
+        stem = self.valid_filenames[idx]
+        # 1. Загружаем или берем из кэша БАЗОВЫЙ тензор
+        if self._cache_sat[idx] is None:
+            # Подставляем РАЗНЫЕ расширения для разных папок
+            sat_path = self.sat_dir / f"{stem}.jpg"  # ← JPG для спутника
+            map_path = self.map_dir / f"{stem}.png"  # ← PNG для маски
 
-        # Чтение с диска каждый раз (кэш убран)
-        sat_img = Image.open(self.sat_dir / filename).convert("RGB")
-        map_img = Image.open(self.map_dir / filename).convert("L")
+            # filename = self.valid_filenames[idx]
+            sat_img = Image.open(sat_path).convert("RGB")
+            map_img = Image.open(map_path)
+            # map_img = Image.open(map_path).convert("L") # Раскоментить если цветной
 
-        # Применяем базовую предобработку
-        sat_tensor = self.base_transform(sat_img)
-        map_tensor = self.base_transform(map_img)
+            self._cache_sat[idx] = self.base_transform(sat_img)
+            self._cache_map[idx] = self.base_transform(map_img)
 
-        # Применяем аугментации ТОЛЬКО если это обучение
+        # Работаем с копией, чтобы не портить кэш при аугментациях
+        sat_tensor = self._cache_sat[idx].clone()
+        map_tensor = self._cache_map[idx].clone()
+
+        # 2. Применяем аугментации КАЖДУЮ ЭПОХУ заново
         if self.augment:
-            # 🔑 КРИТИЧЕСКИ ВАЖНО: Синхронизируем случайность для маски и картинки
             seed = random.randint(0, 2**31 - 1)
 
             torch.manual_seed(seed)
@@ -214,7 +228,7 @@ class RoadsDataset(Dataset):
             torch.manual_seed(seed)
             map_tensor = self.augment_transform(map_tensor)
 
-        # Маска должна быть бинарной (0 или 1)
+        # Маска должна быть бинарной
         map_tensor = (map_tensor > 0.5).float()
 
         return sat_tensor, map_tensor
@@ -245,7 +259,8 @@ def visualize_results(model, test_dataset, device="cpu", num_samples=5):
 
             output = model(input_tensor)
             # Исправление: .float() для совместимости с matplotlib после autocast
-            pred_mask = torch.sigmoid(output).squeeze().cpu().float().numpy()
+            pred_prob = torch.sigmoid(output).squeeze().cpu().numpy()
+            pred_mask = (pred_prob > 0.7).astype(np.float32)
 
             img_display = image.squeeze().permute(1, 2, 0).cpu().numpy()
             mask_display = mask.squeeze().cpu().numpy()
@@ -285,28 +300,32 @@ def plot_training_history(train_losses, val_ious):
 
 
 def main():
+    writer = SummaryWriter(
+        f"runs/deeplab_experiment_{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    )
+
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # ✅ ИСПРАВЛЕНО: Размер 256 вместо 128
     IMG_SIZE = 256
-    BATCH_SIZE = 4
-    NUM_WORKERS = 0  # При прямом чтении с диска лучше 0 воркеров
-    EPOCHS = 25  # Для реальных данных нужно больше эпох
-    ROOT_DIR = "d:\\Projects\\Python\\unet_train"
+    BATCH_SIZE = 6
+    NUM_WORKERS = 6  # При прямом чтении с диска лучше 0 воркеров
+    EPOCHS = 125  # Для реальных данных нужно больше эпох
+    DATASET_ROOT_DIR = "d:\!!Dataset"
 
     best_val_iou = 0.0
     print(f"Using device: {DEVICE} | Img Size: {IMG_SIZE}x{IMG_SIZE}")
 
     # ✅ ДВА НЕЗАВИСИМЫХ ДАТАСЕТА
     train_dataset = RoadsDataset(
-        root_dir=ROOT_DIR,
+        root_dir=DATASET_ROOT_DIR,
         split="train_set",
         img_size=IMG_SIZE,
         augment=True,  # Включаем аугментации для обучения
     )
 
     val_dataset = RoadsDataset(
-        root_dir=ROOT_DIR,
+        root_dir=DATASET_ROOT_DIR,
         split="val_set",
         img_size=IMG_SIZE,
         augment=False,  # ❌ ЗАПРЕЩЕНО для валидации!
@@ -317,13 +336,19 @@ def main():
         batch_size=BATCH_SIZE,
         shuffle=True,
         num_workers=NUM_WORKERS,
-        pin_memory=False,
+        pin_memory=True,
     )
 
     val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
 
-    model = UNet(in_channels=3, out_channels=1).to(DEVICE)
-    optimizer = optim.Adam(model.parameters(), lr=1e-4)
+    # model = UNet(in_channels=3, out_channels=1).to(DEVICE)
+    model = DeepLabV3Plus(in_channels=3, num_classes=1).to(DEVICE)
+    optimizer = optim.Adam(model.parameters(), lr=1e-4, weight_decay=1e-4)
+
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="max", patience=5, factor=0.5, min_lr=1e-6
+    )
+
     scaler = torch.amp.GradScaler("cuda")
 
     # ✅ БЛОК ЗАГРУЗКИ МОДЕЛИ И МЕТРИК
@@ -339,6 +364,14 @@ def main():
         # Если сохранили только state_dict
         if isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
             model.load_state_dict(checkpoint["model_state_dict"])
+            optimizer.load_state_dict(
+                checkpoint.get("optimizer_state_dict", optimizer.state_dict())
+            )
+
+            # ✅ ВОССТАНОВЛЕНИЕ SCHEDULER
+            if "scheduler_state_dict" in checkpoint:
+                scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+
             best_val_iou = checkpoint.get("val_iou", 0.0)
             start_epoch = checkpoint.get("epoch", 0) + 1
             print(f"   ✅ Загружена эпоха {start_epoch}, Val IoU: {best_val_iou:.4f}")
@@ -354,9 +387,6 @@ def main():
 
     train_losses = []
     val_ious = []
-
-    # Если загружали историю, можно догрузить и её (опционально)
-    # if os.path.exists("training_history.npy"): ...
 
     print("Начинаем обучение...")
     model.train()
@@ -393,7 +423,7 @@ def main():
                 v_img = v_img.to(DEVICE)
                 v_mask = v_mask.to(DEVICE)
                 v_out = model(v_img)
-                pred_bin = (torch.sigmoid(v_out) > 0.5).float()
+                pred_bin = (torch.sigmoid(v_out) > 0.7).float()
                 intersect = (pred_bin * v_mask).sum()
                 union = pred_bin.sum() + v_mask.sum() - intersect
                 val_iou_sum += (intersect / (union + 1e-6)).item()
@@ -403,9 +433,16 @@ def main():
 
         train_losses.append(avg_loss)
         val_ious.append(avg_val_iou)
+        scheduler.step(avg_val_iou)
+
+        current_lr = scheduler.get_last_lr()[0]
+
+        writer.add_scalar("Loss/train", avg_loss, epoch)
+        writer.add_scalar("IoU/val", avg_val_iou, epoch)
+        writer.add_scalar("LR/learning_rate", current_lr, epoch)
 
         print(
-            f"\n✅ Epoch {epoch + 1} | Train Loss: {avg_loss:.4f} | Val IoU: {avg_val_iou:.4f}\n"
+            f"\n✅ Epoch {epoch + 1} | Train Loss: {avg_loss:.4f} | Val IoU: {avg_val_iou:.4f} | LR: {current_lr:.2e}\n"
         )
 
         if avg_val_iou > best_val_iou:
@@ -415,6 +452,7 @@ def main():
                     "epoch": epoch,
                     "model_state_dict": model.state_dict(),
                     "optimizer_state_dict": optimizer.state_dict(),
+                    "scheduler_state_dict": scheduler.state_dict(),
                     "val_iou": avg_val_iou,
                     "train_loss": avg_loss,
                 },
@@ -423,6 +461,7 @@ def main():
             print(
                 f"🏆 Новая лучшая модель! Epoch {epoch + 1}, Val IoU: {best_val_iou:.4f}"
             )
+    writer.close()
 
     torch.save(model.state_dict(), "unet_model.pth")
     print("Модель сохранена.")
